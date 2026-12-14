@@ -35,7 +35,12 @@ void UDGDungeonSessionComponent::StartDungeonSession()
 		ProgressComponent.InitializeSessionProgress();
 	});
 
-	// Hub -> Dungeon Loadout 전달은 아직 연결되지 않았다 — 빈 Loadout으로 세션 인벤토리만 초기화한다.
+	// Hub -> Dungeon 데이터 경계: UDGHubStorageComponent::TryBeginDungeonEntry()가 반환하는
+	// TArray<FDGSessionLoadoutEntry>가 InitializeSessionInventory()의 인자 타입과 그대로 맞물리는
+	// 계약이다. 다만 Hub와 Dungeon은 매치메이킹으로 분리된 별도 서버 인스턴스라(06-inventory-hub-rules.md
+	// "서버 토폴로지 전제" 참고) 여기서 살아있는 HubStorageComponent를 직접 참조할 수 없다 — 실제 전달은
+	// Persistence(IDGPlayerInventoryPersistence::FetchSessionEntryLoadout) 구현 이후 연결되며, 그
+	// 전까지는 빈 Loadout으로 세션 인벤토리만 초기화한다.
 	ForEachPlayerSessionInventory([](UDGSessionInventoryComponent& InventoryComponent)
 	{
 		InventoryComponent.InitializeSessionInventory(TArray<FDGSessionLoadoutEntry>());

@@ -12,8 +12,9 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE(FDGOnHubStorageChanged);
 // Persistence에서 다시 로드된다 — 던전 세션 동안 실시간으로 참조 가능한 살아있는 인스턴스는 없다.
 // 자세한 서버 토폴로지/Lock 메커니즘/Settlement 흐름은 06-inventory-hub-rules.md 참고.
 //
-// 현재는 필드/조회 스캐폴딩 단계다. 장착/판매/던전 입장 요청 같은 쓰기 경로(Server RPC 핸들러)는
-// PlayerController가 소유하며(02-networking-authority.md의 "Hub vs Session RPC 분리" 참고),
+// 서버 권한 Mutation(OwnedItems Add/Remove/Stack 병합, Loadout 선택/해제, Dungeon Entry Lock/Unlock)까지
+// 구현되어 있다. 판매/Currency/Ticket mutation과 클라이언트 요청 경로(Server RPC 핸들러)는 아직 없다 —
+// RPC는 PlayerController가 소유하며(02-networking-authority.md의 "Hub vs Session RPC 분리" 참고),
 // Persistence 인터페이스 확정 이후 별도로 연결한다.
 UCLASS(ClassGroup=(DG), meta=(BlueprintSpawnableComponent))
 class DUNGEON_API UDGHubStorageComponent : public UActorComponent
@@ -41,8 +42,8 @@ public:
 	// 순수 조회 함수 — LoadSynchronous를 호출하지 않으며, ItemData가 로드되지 않은 Entry는 LoadoutSlot을
 	// 그대로 신뢰해 포함한다(로드돼 있으면 EquipmentData::EquipmentSlot과 일치하는지만 추가 검증한다).
 	// Stack Item이 LoadoutSlot을 가진 상태, 구조적으로 불일치한 Entry, 중복 InstanceId/Slot을 만나면
-	// 전체 실패(false)하고 OutLoadout은 건드리지 않는다. LockState는 검사하지 않는다 — 이번 Unit에서는
-	// Lock 트랜잭션(TryBeginDungeonEntry)을 다루지 않는다.
+	// 전체 실패(false)하고 OutLoadout은 건드리지 않는다. LockState는 검사하지 않는다 — Lock 검증/적용은
+	// TryBeginDungeonEntry()의 책임이다.
 	UFUNCTION(BlueprintCallable, Category = "Inventory")
 	bool BuildSessionLoadout(TArray<FDGSessionLoadoutEntry>& OutLoadout) const;
 
@@ -54,6 +55,7 @@ public:
 	bool AddOwnedItem(const FDGOwnedItemEntry& NewEntry);
 
 	// 서버 권한 전용. InstanceId로 개체화 아이템 하나를 제거한다. Stack Item 수량 차감은 다루지 않는다.
+	// Locked Entry(던전 반입 중)는 거부한다 — 상태 변경/Broadcast 없음.
 	UFUNCTION(BlueprintCallable, Category = "Inventory")
 	bool RemoveOwnedItem(FDGItemInstanceId InstanceId);
 
@@ -75,6 +77,22 @@ public:
 	// 이미 LoadoutSlot == None이면 상태 변경 없이 성공(Broadcast 없음).
 	UFUNCTION(BlueprintCallable, Category = "Inventory")
 	bool ClearLoadoutItem(FDGItemInstanceId InstanceId);
+
+	// 서버 권한 전용. 현재 Hub Loadout(BuildSessionLoadout() 기준)을 SessionId로 Lock한다.
+	// 검증(Snapshot 생성 성공, 대상 Entry 전부 여전히 존재/Instanced/Available, LoadoutSlot 일치)을 모두
+	// 통과한 뒤에만 전체 대상에 LockState=Locked/LockingSessionId=SessionId를 일괄 적용한다(all-or-nothing).
+	// 검증 도중 하나라도 실패하면 아무 상태도 바꾸지 않고 false를 반환하며 OutLoadout은 건드리지 않는다.
+	// Loadout 대상 Entry가 이미 Locked(같은 SessionId 포함)면 실패한다 — 즉 같은 장비의 이중 Lock만 막는다.
+	// Loadout이 비어 있으면 잠글 장비가 없으므로 빈 OutLoadout과 함께 성공하며, 반복 호출도 성공한다.
+	// 이 함수는 중복 던전 입장 자체를 막지 않는다 — 그 책임은 향후 입장 시스템에 있다.
+	UFUNCTION(BlueprintCallable, Category = "Inventory")
+	bool TryBeginDungeonEntry(FGuid SessionId, TArray<FDGSessionLoadoutEntry>& OutLoadout);
+
+	// 서버 권한 전용. LockState==Locked && LockingSessionId==SessionId인 Entry만 Available로 되돌린다.
+	// 다른 SessionId가 잡은 Lock은 변경하지 않는다. 실제로 해제된 Entry가 있을 때만 Broadcast한다.
+	// Persistence/Backend 저장은 이번 단계에서 하지 않는다 — Hub 메모리 상태만 되돌린다.
+	UFUNCTION(BlueprintCallable, Category = "Inventory")
+	bool ReleaseDungeonEntryLocks(FGuid SessionId);
 
 	UFUNCTION(BlueprintPure, Category = "Inventory")
 	int64 GetCurrencyAmount(FGameplayTag CurrencyTag) const { return Currency.GetAmount(CurrencyTag); }

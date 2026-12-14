@@ -154,11 +154,25 @@ bool UDGHubStorageComponent::AddOwnedItem(const FDGOwnedItemEntry& NewEntry)
 		MaxStackCount = LoadedItemData->MaxStackCount;
 	}
 
+	if (MaxStackCount < 1)
+	{
+		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] AddOwnedItem: rejected stack with invalid MaxStackCount (%d) on %s"), MaxStackCount, *Owner->GetName());
+		return false;
+	}
+
 	const int32 ExistingIndex = IndexOfStackByItemData(NewEntry.ItemData);
 	if (ExistingIndex != INDEX_NONE)
 	{
 		FDGOwnedItemEntry& Existing = OwnedItems[ExistingIndex];
-		if (Existing.Count + NewEntry.Count > MaxStackCount)
+		if (Existing.Count < 1 || Existing.Count > MaxStackCount)
+		{
+			UE_LOG(LogDungeon, Warning, TEXT("[Inventory] AddOwnedItem: rejected merge into existing stack with invalid Count (%d, Max %d) on %s"),
+				Existing.Count, MaxStackCount, *Owner->GetName());
+			return false;
+		}
+
+		// 덧셈 전에 남은 용량과 비교한다 — Existing.Count + NewEntry.Count의 int32 overflow 방지.
+		if (NewEntry.Count > MaxStackCount - Existing.Count)
 		{
 			UE_LOG(LogDungeon, Warning, TEXT("[Inventory] AddOwnedItem: rejected stack merge exceeding MaxStackCount (%d + %d > %d) on %s"),
 				Existing.Count, NewEntry.Count, MaxStackCount, *Owner->GetName());
@@ -202,6 +216,14 @@ bool UDGHubStorageComponent::RemoveOwnedItem(FDGItemInstanceId InstanceId)
 	if (Index == INDEX_NONE)
 	{
 		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] RemoveOwnedItem: entry not found on %s"), *Owner->GetName());
+		return false;
+	}
+
+	// 던전에 반입된(Locked) 장비는 Hub 측에서 제거할 수 없다 — 소유권 변경은 Settlement에서만 커밋한다.
+	if (OwnedItems[Index].LockState == EDGItemLockState::Locked)
+	{
+		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] RemoveOwnedItem: entry is locked by session %s on %s"),
+			*OwnedItems[Index].LockingSessionId.ToString(), *Owner->GetName());
 		return false;
 	}
 
@@ -367,6 +389,122 @@ bool UDGHubStorageComponent::ClearLoadoutItem(FDGItemInstanceId InstanceId)
 
 	Entry.LoadoutSlot = EDGEquipmentSlot::None;
 	OnHubStorageChanged.Broadcast();
+	return true;
+}
+
+bool UDGHubStorageComponent::TryBeginDungeonEntry(FGuid SessionId, TArray<FDGSessionLoadoutEntry>& OutLoadout)
+{
+	AActor* Owner = GetOwner();
+	if (!Owner || !Owner->HasAuthority())
+	{
+		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] TryBeginDungeonEntry: called without authority on %s"), *GetNameSafe(Owner));
+		return false;
+	}
+
+	if (!SessionId.IsValid())
+	{
+		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] TryBeginDungeonEntry: invalid SessionId on %s"), *Owner->GetName());
+		return false;
+	}
+
+	TArray<FDGSessionLoadoutEntry> Snapshot;
+	if (!BuildSessionLoadout(Snapshot))
+	{
+		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] TryBeginDungeonEntry: BuildSessionLoadout failed on %s"), *Owner->GetName());
+		return false;
+	}
+
+	// 1st pass: 전체 대상을 먼저 검증만 한다 — 하나라도 실패하면 아무 상태도 바꾸지 않는다.
+	TArray<int32> TargetIndices;
+	TargetIndices.Reserve(Snapshot.Num());
+
+	for (const FDGSessionLoadoutEntry& SnapshotEntry : Snapshot)
+	{
+		const int32 Index = IndexOfByInstanceId(SnapshotEntry.InstanceId);
+		if (Index == INDEX_NONE)
+		{
+			UE_LOG(LogDungeon, Warning, TEXT("[Inventory] TryBeginDungeonEntry: snapshot entry no longer owned on %s"), *Owner->GetName());
+			return false;
+		}
+
+		const FDGOwnedItemEntry& OwnedEntry = OwnedItems[Index];
+
+		if (!OwnedEntry.IsInstancedItem())
+		{
+			UE_LOG(LogDungeon, Warning, TEXT("[Inventory] TryBeginDungeonEntry: snapshot entry is not an instanced item on %s"), *Owner->GetName());
+			return false;
+		}
+
+		if (OwnedEntry.LockState == EDGItemLockState::Locked)
+		{
+			UE_LOG(LogDungeon, Warning, TEXT("[Inventory] TryBeginDungeonEntry: entry already locked by session %s on %s"),
+				*OwnedEntry.LockingSessionId.ToString(), *Owner->GetName());
+			return false;
+		}
+
+		if (OwnedEntry.LoadoutSlot != SnapshotEntry.EntryLoadoutSlot)
+		{
+			UE_LOG(LogDungeon, Warning, TEXT("[Inventory] TryBeginDungeonEntry: entry LoadoutSlot mismatch with snapshot on %s"), *Owner->GetName());
+			return false;
+		}
+
+		TargetIndices.Add(Index);
+	}
+
+	// 2nd pass: 검증을 모두 통과한 뒤에만 실제로 Lock을 적용한다.
+	for (const int32 Index : TargetIndices)
+	{
+		OwnedItems[Index].LockState = EDGItemLockState::Locked;
+		OwnedItems[Index].LockingSessionId = SessionId;
+	}
+
+	OutLoadout = Snapshot;
+
+	if (TargetIndices.Num() > 0)
+	{
+		OnHubStorageChanged.Broadcast();
+	}
+
+	UE_LOG(LogDungeon, Log, TEXT("[Inventory] TryBeginDungeonEntry: locked %d item(s) for session %s on %s"),
+		TargetIndices.Num(), *SessionId.ToString(), *Owner->GetName());
+
+	return true;
+}
+
+bool UDGHubStorageComponent::ReleaseDungeonEntryLocks(FGuid SessionId)
+{
+	AActor* Owner = GetOwner();
+	if (!Owner || !Owner->HasAuthority())
+	{
+		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] ReleaseDungeonEntryLocks: called without authority on %s"), *GetNameSafe(Owner));
+		return false;
+	}
+
+	if (!SessionId.IsValid())
+	{
+		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] ReleaseDungeonEntryLocks: invalid SessionId on %s"), *Owner->GetName());
+		return false;
+	}
+
+	int32 ReleasedCount = 0;
+	for (FDGOwnedItemEntry& Entry : OwnedItems)
+	{
+		if (Entry.LockState == EDGItemLockState::Locked && Entry.LockingSessionId == SessionId)
+		{
+			Entry.LockState = EDGItemLockState::Available;
+			Entry.LockingSessionId.Invalidate();
+			++ReleasedCount;
+		}
+	}
+
+	if (ReleasedCount > 0)
+	{
+		OnHubStorageChanged.Broadcast();
+	}
+
+	UE_LOG(LogDungeon, Log, TEXT("[Inventory] ReleaseDungeonEntryLocks: released %d item(s) for session %s on %s"),
+		ReleasedCount, *SessionId.ToString(), *Owner->GetName());
+
 	return true;
 }
 
