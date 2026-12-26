@@ -74,7 +74,9 @@ struct FDGOwnedItemEntry
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Inventory")
 	FGuid LockingSessionId;
 
-	// 이 Owned Item이 현재 Hub Loadout에서 선택된 슬롯. 미선택이면 None.
+	// 이 Owned Item이 현재 Hub Loadout에서 선택된 슬롯. None은 "장비 미선택"만 의미한다.
+	// Loadout은 장착 가능한 Instanced 장비 반입 전용이며(분류-슬롯 호환성은 UDGEquipmentData::CanEquipToSlot),
+	// 소비 아이템 등 비장착 아이템의 반입 상태를 이 필드로 표현하지 않는다.
 	// 던전 Runtime Equipment(실제 장착 상태)를 의미하지 않는다 — Hub Loadout 전용 상태다.
 	// 별도의 Slot -> InstanceId 복제 상태를 두지 않고,
 	// OwnedItems를 Loadout 상태의 단일 소스로 유지한다.
@@ -147,8 +149,9 @@ struct FDGSessionLoadoutEntry
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Inventory")
 	TSoftObjectPtr<UDGItemData> ItemData;
 
-	// Hub에서 반입될 때 대상이었던 슬롯을 의미할 뿐, Dungeon Runtime Equipment(실제 장착 상태)를
+	// Hub에서 반입될 때 대상이었던 Loadout 슬롯을 의미할 뿐, Dungeon Runtime Equipment(실제 장착 상태)를
 	// 나타내지 않는다. Runtime Equipment는 별도 시스템에서 관리한다.
+	// 이 구조체는 장착 가능한 Instanced 장비 반입 전용이다 — 소비 아이템 반입은 별도 경로로 설계한다.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Inventory")
 	EDGEquipmentSlot EntryLoadoutSlot = EDGEquipmentSlot::None;
 };

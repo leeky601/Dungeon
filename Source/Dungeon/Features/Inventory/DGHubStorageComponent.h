@@ -40,7 +40,7 @@ public:
 
 	// 현재 Hub Loadout(OwnedItems 중 LoadoutSlot != None)을 Dungeon 반입용 Snapshot으로 변환한다.
 	// 순수 조회 함수 — LoadSynchronous를 호출하지 않으며, ItemData가 로드되지 않은 Entry는 LoadoutSlot을
-	// 그대로 신뢰해 포함한다(로드돼 있으면 EquipmentData::EquipmentSlot과 일치하는지만 추가 검증한다).
+	// 그대로 신뢰해 포함한다(로드돼 있으면 EquipmentCategory 정합성과 LoadoutSlot 호환성만 추가 검증한다).
 	// Stack Item이 LoadoutSlot을 가진 상태, 구조적으로 불일치한 Entry, 중복 InstanceId/Slot을 만나면
 	// 전체 실패(false)하고 OutLoadout은 건드리지 않는다. LockState는 검사하지 않는다 — Lock 검증/적용은
 	// TryBeginDungeonEntry()의 책임이다.
@@ -64,19 +64,21 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Inventory")
 	bool RemoveStackItem(TSoftObjectPtr<UDGItemData> ItemData, int32 Count);
 
-	// 서버 권한 전용. Hub Loadout 아이템 선택(Dungeon Runtime Equipment와는 별개 — 06-inventory-hub-rules.md 참고).
-	// Instanced Item만 대상이며, ItemData가 이미 로드되어 있어야 한다(강제 로드하지 않음). 목표 Slot은
-	// 호출자가 전달하지 않고 서버가 UDGEquipmentData::EquipmentSlot을 직접 읽어 사용한다(EquipmentSlot이
-	// None이면 실패). Locked Entry는 실패한다. 동일 Slot을 이미 사용 중인 Entry가 있으면 자동 교체하되,
-	// 그 Entry가 Locked면 전체 요청을 실패시키고 아무 상태도 바꾸지 않는다. 이미 같은 Slot이면 상태
-	// 변경 없이 성공(Broadcast 없음).
+	// 서버 권한 전용. Hub Loadout 장비 선택(Dungeon Runtime Equipment와는 별개 — 06-inventory-hub-rules.md 참고).
+	// Loadout은 장착 가능한 Instanced 장비 반입 전용이다 — 소비 아이템 반입 용도로 쓰지 않는다.
+	// ItemData가 이미 로드되어 있어야 한다(강제 로드하지 않음). TargetSlot은 호출자가 전달하고, 서버가
+	// EquipmentCategory 정합성(HasConsistentEquipmentCategory)과 분류-슬롯 호환성(CanEquipToSlot)을 검증한다.
+	// TargetSlot == None, Locked Entry, 대상 슬롯의 기존 점유자가 Locked인 경우 실패한다.
+	// 대상 슬롯에 다른 Entry가 있으면 그 Entry를 선택 해제한다(Swap 없음). 다른 슬롯에 있던 Entry를 지정하면
+	// 이동하며 이전 슬롯은 비게 된다 — LoadoutSlot이 Entry당 단일 필드이므로 같은 InstanceId는 한 슬롯에만 존재한다.
+	// 모든 실패 조건을 먼저 검증한 뒤에만 상태를 바꾼다. 이미 같은 슬롯이면 상태 변경 없이 성공(Broadcast 없음).
 	UFUNCTION(BlueprintCallable, Category = "Inventory")
-	bool SetLoadoutItem(FDGItemInstanceId InstanceId);
+	bool SetLoadoutEquipment(FDGItemInstanceId InstanceId, EDGEquipmentSlot TargetSlot);
 
-	// 서버 권한 전용. Hub Loadout 아이템 선택 해제. Locked Entry는 실패한다.
+	// 서버 권한 전용. Hub Loadout 장비 선택 해제. Locked Entry는 실패한다.
 	// 이미 LoadoutSlot == None이면 상태 변경 없이 성공(Broadcast 없음).
 	UFUNCTION(BlueprintCallable, Category = "Inventory")
-	bool ClearLoadoutItem(FDGItemInstanceId InstanceId);
+	bool ClearLoadoutEquipment(FDGItemInstanceId InstanceId);
 
 	// 서버 권한 전용. 현재 Hub Loadout(BuildSessionLoadout() 기준)을 SessionId로 Lock한다.
 	// 검증(Snapshot 생성 성공, 대상 Entry 전부 여전히 존재/Instanced/Available, LoadoutSlot 일치)을 모두
@@ -104,22 +106,17 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "Inventory")
 	FDGOnHubStorageChanged OnHubStorageChanged;
 
-	// OwnedItems OwnerOnly replication PIE 검증 전용. 에디터(Blueprint 디폴트)에서 유효한 UDGItemData
-	// 애셋을 직접 지정해야 한다 — 코드에서 임의로 애셋을 만들거나 경로를 하드코딩하지 않는다.
-	UPROPERTY(EditDefaultsOnly, Category = "Inventory|Debug")
-	TSoftObjectPtr<UDGItemData> Debug_TestItemData;
-
-	// 디버그 전용: 서버에서 Debug_TestItemData로 구조적으로 유효한 Stack Entry를 AddOwnedItem()을 통해 추가한다.
+	// 디버그 전용: 서버에서 지정한 ItemData(스택형 애셋)로 구조적으로 유효한 Stack Entry를 AddOwnedItem()을 통해 추가한다.
 	// Count를 지정해 Stack 병합/MaxStackCount 초과 거부 동작을 함께 검증할 수 있다.
 	// 서버 권한이 없으면 무시하고 경고 로그만 남긴다(Debug_AddSessionXP와 동일 패턴). Production Mutation API(AddOwnedItem)는 그대로 사용한다.
 	UFUNCTION(BlueprintCallable, Category = "Inventory|Debug")
-	void Debug_AddTestOwnedItem(int32 Count = 1);
+	void Debug_AddTestOwnedItem(TSoftObjectPtr<UDGItemData> ItemData, int32 Count = 1);
 
-	// 디버그 전용: Debug_TestItemData(Equipment/Weapon 애셋을 지정해야 함)로 새 InstanceId를 발급해
-	// Instanced Entry를 AddOwnedItem()을 통해 추가한다. SetLoadoutItem/ClearLoadoutItem PIE 검증용.
-	// 서버 권한이 없거나 추가에 실패하면 무효 Id(HasInstanceId()==false)를 반환한다.
+	// 디버그 전용: 지정한 ItemData(Equipment/Weapon 애셋)로 새 InstanceId를 발급해 Instanced Entry를
+	// AddOwnedItem()을 통해 추가한다. SetLoadoutEquipment/ClearLoadoutEquipment PIE 검증용(분류별 장비 준비).
+	// 서버 권한 검사를 동기 로드보다 먼저 수행한다. 권한이 없거나 추가에 실패하면 무효 Id(HasInstanceId()==false)를 반환한다.
 	UFUNCTION(BlueprintCallable, Category = "Inventory|Debug")
-	FDGItemInstanceId Debug_AddTestInstancedItem();
+	FDGItemInstanceId Debug_AddTestInstancedItem(TSoftObjectPtr<UDGItemData> ItemData);
 
 private:
 	UFUNCTION() void OnRep_OwnedItems();

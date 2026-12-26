@@ -70,10 +70,11 @@ public:
 	// ItemData는 fixture 준비 목적으로만 동기 로드한다(Production 경로는 강제 로드하지 않음).
 	// 제거 검증은 Production API인 RemoveInstancedLootItem/RemoveStackLootItem을 직접 호출한다.
 
-	// 장착 가능한 ItemData로 새 InstanceId를 발급해 Loadout 1개로 세션 인벤토리를 초기화한다(Loot은 비워짐).
+	// 장착 가능한 ItemData로 새 InstanceId를 발급해 TargetSlot에 반입된 Loadout 1개로 세션 인벤토리를 초기화한다
+	// (Loot은 비워짐). EquipmentCategory 정합성과 TargetSlot 호환성(CanEquipToSlot)을 검증한다.
 	// Loadout/Loot 간 InstanceId 중복 검증용. 실패 시 무효 Id를 반환한다.
 	UFUNCTION(BlueprintCallable, Category = "Inventory|Debug")
-	FDGItemInstanceId Debug_InitializeTestLoadout(TSoftObjectPtr<UDGItemData> ItemData);
+	FDGItemInstanceId Debug_InitializeTestLoadout(TSoftObjectPtr<UDGItemData> ItemData, EDGEquipmentSlot TargetSlot = EDGEquipmentSlot::MainWeapon);
 
 	// Equipment/Weapon ItemData로 새 InstanceId를 발급해 AddLootItem()으로 추가한다. 실패 시 무효 Id를 반환한다.
 	UFUNCTION(BlueprintCallable, Category = "Inventory|Debug")

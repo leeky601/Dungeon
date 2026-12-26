@@ -308,7 +308,7 @@ bool UDGSessionInventoryComponent::Debug_CheckAuthorityAndLoad(const TSoftObject
 	return true;
 }
 
-FDGItemInstanceId UDGSessionInventoryComponent::Debug_InitializeTestLoadout(TSoftObjectPtr<UDGItemData> ItemData)
+FDGItemInstanceId UDGSessionInventoryComponent::Debug_InitializeTestLoadout(TSoftObjectPtr<UDGItemData> ItemData, EDGEquipmentSlot TargetSlot)
 {
 	if (!Debug_CheckAuthorityAndLoad(ItemData, TEXT("Debug_InitializeTestLoadout")))
 	{
@@ -316,16 +316,23 @@ FDGItemInstanceId UDGSessionInventoryComponent::Debug_InitializeTestLoadout(TSof
 	}
 
 	const UDGEquipmentData* EquipmentData = Cast<UDGEquipmentData>(ItemData.Get());
-	if (!EquipmentData || EquipmentData->EquipmentSlot == EDGEquipmentSlot::None)
+	if (!EquipmentData || !EquipmentData->HasConsistentEquipmentCategory())
 	{
-		UE_LOG(LogDungeon, Warning, TEXT("[Inventory][Debug][Server] Debug_InitializeTestLoadout: ItemData is not equippable on %s"), *GetNameSafe(GetOwner()));
+		UE_LOG(LogDungeon, Warning, TEXT("[Inventory][Debug][Server] Debug_InitializeTestLoadout: ItemData is not valid equipment on %s"), *GetNameSafe(GetOwner()));
+		return FDGItemInstanceId();
+	}
+
+	if (!EquipmentData->CanEquipToSlot(TargetSlot))
+	{
+		UE_LOG(LogDungeon, Warning, TEXT("[Inventory][Debug][Server] Debug_InitializeTestLoadout: EquipmentCategory %s is not compatible with TargetSlot %s on %s"),
+			*UEnum::GetValueAsString(EquipmentData->EquipmentCategory), *UEnum::GetValueAsString(TargetSlot), *GetNameSafe(GetOwner()));
 		return FDGItemInstanceId();
 	}
 
 	FDGSessionLoadoutEntry TestEntry;
 	TestEntry.InstanceId = FDGItemInstanceId::NewInstanceId();
 	TestEntry.ItemData = ItemData;
-	TestEntry.EntryLoadoutSlot = EquipmentData->EquipmentSlot;
+	TestEntry.EntryLoadoutSlot = TargetSlot;
 
 	InitializeSessionInventory({ TestEntry });
 

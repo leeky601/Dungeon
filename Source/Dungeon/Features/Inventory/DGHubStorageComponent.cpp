@@ -73,14 +73,14 @@ bool UDGHubStorageComponent::BuildSessionLoadout(TArray<FDGSessionLoadoutEntry>&
 			return false;
 		}
 
-		// ItemData가 이미 로드되어 있을 때만 LoadoutSlot과 실제 EquipmentSlot 일치 여부를 재검증한다
+		// ItemData가 이미 로드되어 있을 때만 EquipmentCategory 정합성과 LoadoutSlot 호환성을 재검증한다
 		// (강제 로드하지 않음 — AddOwnedItem의 "로드된 경우에만 추가 검증" 정책과 동일).
 		if (const UDGItemData* LoadedItemData = Entry.ItemData.Get())
 		{
 			const UDGEquipmentData* EquipmentData = Cast<UDGEquipmentData>(LoadedItemData);
-			if (!EquipmentData || EquipmentData->EquipmentSlot != Entry.LoadoutSlot)
+			if (!EquipmentData || !EquipmentData->HasConsistentEquipmentCategory() || !EquipmentData->CanEquipToSlot(Entry.LoadoutSlot))
 			{
-				UE_LOG(LogDungeon, Warning, TEXT("[Inventory] BuildSessionLoadout: rejected entry whose LoadoutSlot doesn't match loaded EquipmentData on %s"), *GetNameSafe(GetOwner()));
+				UE_LOG(LogDungeon, Warning, TEXT("[Inventory] BuildSessionLoadout: rejected entry whose LoadoutSlot isn't compatible with loaded EquipmentData on %s"), *GetNameSafe(GetOwner()));
 				return false;
 			}
 		}
@@ -93,7 +93,7 @@ bool UDGHubStorageComponent::BuildSessionLoadout(TArray<FDGSessionLoadoutEntry>&
 
 		if (Result.ContainsByPredicate([&Entry](const FDGSessionLoadoutEntry& Existing) { return Existing.EntryLoadoutSlot == Entry.LoadoutSlot; }))
 		{
-			UE_LOG(LogDungeon, Warning, TEXT("[Inventory] BuildSessionLoadout: rejected duplicate EquipmentSlot on %s"), *GetNameSafe(GetOwner()));
+			UE_LOG(LogDungeon, Warning, TEXT("[Inventory] BuildSessionLoadout: rejected duplicate LoadoutSlot on %s"), *GetNameSafe(GetOwner()));
 			return false;
 		}
 
@@ -272,112 +272,126 @@ bool UDGHubStorageComponent::RemoveStackItem(TSoftObjectPtr<UDGItemData> ItemDat
 	return true;
 }
 
-bool UDGHubStorageComponent::SetLoadoutItem(FDGItemInstanceId InstanceId)
+bool UDGHubStorageComponent::SetLoadoutEquipment(FDGItemInstanceId InstanceId, EDGEquipmentSlot TargetSlot)
 {
 	AActor* Owner = GetOwner();
 	if (!Owner || !Owner->HasAuthority())
 	{
-		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] SetLoadoutItem: called without authority on %s"), *GetNameSafe(Owner));
+		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] SetLoadoutEquipment: called without authority on %s"), *GetNameSafe(Owner));
 		return false;
 	}
 
 	if (!InstanceId.HasInstanceId())
 	{
-		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] SetLoadoutItem: invalid InstanceId on %s"), *Owner->GetName());
+		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] SetLoadoutEquipment: invalid InstanceId on %s"), *Owner->GetName());
+		return false;
+	}
+
+	if (TargetSlot == EDGEquipmentSlot::None)
+	{
+		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] SetLoadoutEquipment: TargetSlot is None on %s"), *Owner->GetName());
 		return false;
 	}
 
 	const int32 EntryIndex = IndexOfByInstanceId(InstanceId);
 	if (EntryIndex == INDEX_NONE)
 	{
-		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] SetLoadoutItem: entry not found on %s"), *Owner->GetName());
+		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] SetLoadoutEquipment: entry not found on %s"), *Owner->GetName());
 		return false;
 	}
 
 	FDGOwnedItemEntry& Entry = OwnedItems[EntryIndex];
 	if (!Entry.IsInstancedItem())
 	{
-		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] SetLoadoutItem: entry is not an instanced item on %s"), *Owner->GetName());
+		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] SetLoadoutEquipment: entry is not an instanced item on %s"), *Owner->GetName());
 		return false;
 	}
 
 	if (Entry.LockState == EDGItemLockState::Locked)
 	{
-		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] SetLoadoutItem: entry is locked on %s"), *Owner->GetName());
+		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] SetLoadoutEquipment: entry is locked on %s"), *Owner->GetName());
 		return false;
 	}
 
 	const UDGItemData* LoadedItemData = Entry.ItemData.Get();
 	if (!LoadedItemData)
 	{
-		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] SetLoadoutItem: ItemData not loaded on %s"), *Owner->GetName());
+		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] SetLoadoutEquipment: ItemData not loaded on %s"), *Owner->GetName());
 		return false;
 	}
 
 	const UDGEquipmentData* EquipmentData = Cast<UDGEquipmentData>(LoadedItemData);
-	if (!EquipmentData || EquipmentData->EquipmentSlot == EDGEquipmentSlot::None)
+	if (!EquipmentData || !EquipmentData->HasConsistentEquipmentCategory())
 	{
-		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] SetLoadoutItem: ItemData is not equippable on %s"), *Owner->GetName());
+		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] SetLoadoutEquipment: ItemData is not valid equipment on %s"), *Owner->GetName());
 		return false;
 	}
 
-	const EDGEquipmentSlot Slot = EquipmentData->EquipmentSlot;
+	if (!EquipmentData->CanEquipToSlot(TargetSlot))
+	{
+		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] SetLoadoutEquipment: EquipmentCategory %s is not compatible with TargetSlot %s on %s"),
+			*UEnum::GetValueAsString(EquipmentData->EquipmentCategory), *UEnum::GetValueAsString(TargetSlot), *Owner->GetName());
+		return false;
+	}
 
-	if (Entry.LoadoutSlot == Slot)
+	if (Entry.LoadoutSlot == TargetSlot)
 	{
 		// 이미 원하는 최종 상태 — no-op 성공, Broadcast 생략.
 		return true;
 	}
 
-	const int32 PreviousIndex = IndexOfLoadoutSlot(Slot);
+	// 대상 슬롯의 기존 점유자(자기 자신은 위 no-op 분기에서 걸러짐). Locked면 아무 상태도 바꾸지 않고 실패한다.
+	const int32 PreviousIndex = IndexOfLoadoutSlot(TargetSlot);
 	if (PreviousIndex != INDEX_NONE && OwnedItems[PreviousIndex].LockState == EDGItemLockState::Locked)
 	{
-		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] SetLoadoutItem: existing slot occupant is locked on %s"), *Owner->GetName());
+		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] SetLoadoutEquipment: existing slot occupant is locked on %s"), *Owner->GetName());
 		return false;
 	}
 
+	// 모든 검증 통과 — 여기서부터 상태 변경.
 	if (PreviousIndex != INDEX_NONE)
 	{
 		OwnedItems[PreviousIndex].LoadoutSlot = EDGEquipmentSlot::None;
 	}
 
-	Entry.LoadoutSlot = Slot;
+	// 다른 슬롯에 있던 Entry라면 이 대입으로 이동한다(이전 슬롯은 자연히 비게 된다).
+	Entry.LoadoutSlot = TargetSlot;
 	OnHubStorageChanged.Broadcast();
 	return true;
 }
 
-bool UDGHubStorageComponent::ClearLoadoutItem(FDGItemInstanceId InstanceId)
+bool UDGHubStorageComponent::ClearLoadoutEquipment(FDGItemInstanceId InstanceId)
 {
 	AActor* Owner = GetOwner();
 	if (!Owner || !Owner->HasAuthority())
 	{
-		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] ClearLoadoutItem: called without authority on %s"), *GetNameSafe(Owner));
+		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] ClearLoadoutEquipment: called without authority on %s"), *GetNameSafe(Owner));
 		return false;
 	}
 
 	if (!InstanceId.HasInstanceId())
 	{
-		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] ClearLoadoutItem: invalid InstanceId on %s"), *Owner->GetName());
+		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] ClearLoadoutEquipment: invalid InstanceId on %s"), *Owner->GetName());
 		return false;
 	}
 
 	const int32 EntryIndex = IndexOfByInstanceId(InstanceId);
 	if (EntryIndex == INDEX_NONE)
 	{
-		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] ClearLoadoutItem: entry not found on %s"), *Owner->GetName());
+		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] ClearLoadoutEquipment: entry not found on %s"), *Owner->GetName());
 		return false;
 	}
 
 	FDGOwnedItemEntry& Entry = OwnedItems[EntryIndex];
 	if (!Entry.IsInstancedItem())
 	{
-		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] ClearLoadoutItem: entry is not an instanced item on %s"), *Owner->GetName());
+		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] ClearLoadoutEquipment: entry is not an instanced item on %s"), *Owner->GetName());
 		return false;
 	}
 
 	if (Entry.LockState == EDGItemLockState::Locked)
 	{
-		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] ClearLoadoutItem: entry is locked on %s"), *Owner->GetName());
+		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] ClearLoadoutEquipment: entry is locked on %s"), *Owner->GetName());
 		return false;
 	}
 
@@ -532,7 +546,7 @@ int32 UDGHubStorageComponent::IndexOfLoadoutSlot(EDGEquipmentSlot Slot) const
 	});
 }
 
-void UDGHubStorageComponent::Debug_AddTestOwnedItem(int32 Count)
+void UDGHubStorageComponent::Debug_AddTestOwnedItem(TSoftObjectPtr<UDGItemData> ItemData, int32 Count)
 {
 	AActor* Owner = GetOwner();
 	if (!Owner || !Owner->HasAuthority())
@@ -541,9 +555,9 @@ void UDGHubStorageComponent::Debug_AddTestOwnedItem(int32 Count)
 		return;
 	}
 
-	if (Debug_TestItemData.IsNull())
+	if (ItemData.IsNull())
 	{
-		UE_LOG(LogDungeon, Warning, TEXT("[Inventory][Debug][Server] Debug_AddTestOwnedItem: Debug_TestItemData not set on %s. Assign a valid UDGItemData asset on the ADGHubPlayerState Blueprint defaults."), *Owner->GetName());
+		UE_LOG(LogDungeon, Warning, TEXT("[Inventory][Debug][Server] Debug_AddTestOwnedItem: ItemData not set on %s"), *Owner->GetName());
 		return;
 	}
 
@@ -554,20 +568,21 @@ void UDGHubStorageComponent::Debug_AddTestOwnedItem(int32 Count)
 	}
 
 	FDGOwnedItemEntry TestEntry;
-	TestEntry.ItemData = Debug_TestItemData;
+	TestEntry.ItemData = ItemData;
 	TestEntry.Count = Count;
 
 	const bool bAdded = AddOwnedItem(TestEntry);
 
-	const int32 StackIndex = IndexOfStackByItemData(Debug_TestItemData);
+	const int32 StackIndex = IndexOfStackByItemData(ItemData);
 	const int32 ResultStackCount = StackIndex != INDEX_NONE ? OwnedItems[StackIndex].Count : 0;
 
 	UE_LOG(LogDungeon, Log, TEXT("[Inventory][Debug][Server] Debug_AddTestOwnedItem: PlayerState=%s RequestedCount=%d bAdded=%d StackCount=%d OwnedItemsCount=%d"),
 		*Owner->GetName(), Count, bAdded, ResultStackCount, OwnedItems.Num());
 }
 
-FDGItemInstanceId UDGHubStorageComponent::Debug_AddTestInstancedItem()
+FDGItemInstanceId UDGHubStorageComponent::Debug_AddTestInstancedItem(TSoftObjectPtr<UDGItemData> ItemData)
 {
+	// 서버 권한 검사를 데이터 준비(동기 로드)보다 먼저 수행한다.
 	AActor* Owner = GetOwner();
 	if (!Owner || !Owner->HasAuthority())
 	{
@@ -575,30 +590,30 @@ FDGItemInstanceId UDGHubStorageComponent::Debug_AddTestInstancedItem()
 		return FDGItemInstanceId();
 	}
 
-	if (Debug_TestItemData.IsNull())
+	if (ItemData.IsNull())
 	{
-		UE_LOG(LogDungeon, Warning, TEXT("[Inventory][Debug][Server] Debug_AddTestInstancedItem: Debug_TestItemData not set on %s. Assign a valid Equipment/Weapon UDGItemData asset on the ADGHubPlayerState Blueprint defaults."), *Owner->GetName());
+		UE_LOG(LogDungeon, Warning, TEXT("[Inventory][Debug][Server] Debug_AddTestInstancedItem: ItemData not set on %s"), *Owner->GetName());
 		return FDGItemInstanceId();
 	}
 
-	// 디버그 전용 예외: SetLoadoutItem 검증(ItemData가 이미 로드돼 있어야 함)을 실제로 통과시키기 위해
+	// 디버그 전용 예외: SetLoadoutEquipment 검증(ItemData가 이미 로드돼 있어야 함)을 실제로 통과시키기 위해
 	// 이 호출자(Debug 함수)가 PIE 테스트 fixture 준비 목적으로 명시적으로 동기 로드한다.
-	// Production Mutation 경로(SetLoadoutItem 등)는 강제 로드하지 않는다 — 이 예외를 확장하지 않는다.
-	if (!Debug_TestItemData.LoadSynchronous())
+	// Production Mutation 경로(SetLoadoutEquipment 등)는 강제 로드하지 않는다 — 이 예외를 확장하지 않는다.
+	if (!ItemData.LoadSynchronous())
 	{
-		UE_LOG(LogDungeon, Warning, TEXT("[Inventory][Debug][Server] Debug_AddTestInstancedItem: failed to load Debug_TestItemData on %s."), *Owner->GetName());
+		UE_LOG(LogDungeon, Warning, TEXT("[Inventory][Debug][Server] Debug_AddTestInstancedItem: failed to load ItemData on %s."), *Owner->GetName());
 		return FDGItemInstanceId();
 	}
 
 	FDGOwnedItemEntry TestEntry;
 	TestEntry.InstanceId = FDGItemInstanceId::NewInstanceId();
-	TestEntry.ItemData = Debug_TestItemData;
+	TestEntry.ItemData = ItemData;
 	TestEntry.Count = 1;
 
 	const bool bAdded = AddOwnedItem(TestEntry);
 
-	UE_LOG(LogDungeon, Log, TEXT("[Inventory][Debug][Server] Debug_AddTestInstancedItem: PlayerState=%s bAdded=%d OwnedItemsCount=%d"),
-		*Owner->GetName(), bAdded, OwnedItems.Num());
+	UE_LOG(LogDungeon, Log, TEXT("[Inventory][Debug][Server] Debug_AddTestInstancedItem: PlayerState=%s ItemData=%s bAdded=%d OwnedItemsCount=%d"),
+		*Owner->GetName(), *ItemData.GetAssetName(), bAdded, OwnedItems.Num());
 
 	return bAdded ? TestEntry.InstanceId : FDGItemInstanceId();
 }

@@ -15,17 +15,26 @@ enum class EDGItemType : uint8
 	Material
 };
 
+// 장비 분류. DataAsset(UDGEquipmentData::EquipmentCategory)이 가지는 정적 속성이다.
+// 실제 배치 위치(EDGEquipmentSlot)와는 별개이며, 호환성은 UDGEquipmentData::CanEquipToSlot이 판단한다.
+UENUM(BlueprintType)
+enum class EDGEquipmentCategory : uint8
+{
+	None		UMETA(Hidden),
+	Weapon,
+	Armor,
+	Accessory
+};
+
+// 장착(Loadout) 슬롯. 각 슬롯은 1칸이다. Weapon 분류는 MainWeapon/SubWeapon 모두에 배치할 수 있다.
 UENUM(BlueprintType)
 enum class EDGEquipmentSlot : uint8
 {
 	None		UMETA(Hidden),
-	Weapon,
-	Helmet,
-	Chest,
-	Gloves,
-	Boots,
-	Ring,
-	Necklace
+	MainWeapon,
+	SubWeapon,
+	Armor,
+	Accessory
 };
 
 UENUM(BlueprintType)
