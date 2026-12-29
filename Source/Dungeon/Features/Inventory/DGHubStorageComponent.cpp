@@ -428,6 +428,19 @@ bool UDGHubStorageComponent::TryBeginDungeonEntry(FGuid SessionId, TArray<FDGSes
 		return false;
 	}
 
+	// 입장 자격: 무기(MainWeapon 또는 SubWeapon)가 최소 1개 있어야 한다. Hub Loadout 편집 중의 무기 0개 상태는
+	// 허용하므로 Set/ClearLoadoutEquipment나 BuildSessionLoadout이 아니라 Lock 직전의 이 관문에서만 검사한다.
+	// 분류-슬롯 호환은 ItemData가 로드된 경우 BuildSessionLoadout이 이미 검증했다.
+	const bool bHasWeapon = Snapshot.ContainsByPredicate([](const FDGSessionLoadoutEntry& Entry)
+	{
+		return Entry.EntryLoadoutSlot == EDGEquipmentSlot::MainWeapon || Entry.EntryLoadoutSlot == EDGEquipmentSlot::SubWeapon;
+	});
+	if (!bHasWeapon)
+	{
+		UE_LOG(LogDungeon, Warning, TEXT("[Inventory] TryBeginDungeonEntry: loadout has no weapon on %s"), *Owner->GetName());
+		return false;
+	}
+
 	// 1st pass: 전체 대상을 먼저 검증만 한다 — 하나라도 실패하면 아무 상태도 바꾸지 않는다.
 	TArray<int32> TargetIndices;
 	TargetIndices.Reserve(Snapshot.Num());

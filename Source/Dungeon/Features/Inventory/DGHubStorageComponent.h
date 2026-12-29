@@ -81,11 +81,11 @@ public:
 	bool ClearLoadoutEquipment(FDGItemInstanceId InstanceId);
 
 	// 서버 권한 전용. 현재 Hub Loadout(BuildSessionLoadout() 기준)을 SessionId로 Lock한다.
-	// 검증(Snapshot 생성 성공, 대상 Entry 전부 여전히 존재/Instanced/Available, LoadoutSlot 일치)을 모두
-	// 통과한 뒤에만 전체 대상에 LockState=Locked/LockingSessionId=SessionId를 일괄 적용한다(all-or-nothing).
-	// 검증 도중 하나라도 실패하면 아무 상태도 바꾸지 않고 false를 반환하며 OutLoadout은 건드리지 않는다.
+	// 검증(Snapshot 생성 성공, MainWeapon/SubWeapon 중 최소 1개 포함, 대상 Entry 전부 여전히 존재/Instanced/
+	// Available, LoadoutSlot 일치)을 모두 통과한 뒤에만 전체 대상에 LockState=Locked/LockingSessionId=SessionId를
+	// 일괄 적용한다(all-or-nothing). 검증 도중 하나라도 실패하면 아무 상태도 바꾸지 않고 false를 반환하며
+	// OutLoadout은 건드리지 않는다. 무기가 없는 Loadout(빈 Loadout, Armor/Accessory만 선택)은 입장할 수 없다.
 	// Loadout 대상 Entry가 이미 Locked(같은 SessionId 포함)면 실패한다 — 즉 같은 장비의 이중 Lock만 막는다.
-	// Loadout이 비어 있으면 잠글 장비가 없으므로 빈 OutLoadout과 함께 성공하며, 반복 호출도 성공한다.
 	// 이 함수는 중복 던전 입장 자체를 막지 않는다 — 그 책임은 향후 입장 시스템에 있다.
 	UFUNCTION(BlueprintCallable, Category = "Inventory")
 	bool TryBeginDungeonEntry(FGuid SessionId, TArray<FDGSessionLoadoutEntry>& OutLoadout);

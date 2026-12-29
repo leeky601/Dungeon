@@ -91,11 +91,12 @@ bool FDGHubEntryLockFullLoadoutTest::RunTest(const FString& Parameters)
 }
 
 // ---------------------------------------------------------------------------------------------
-// H4: 빈 Loadout / SubWeapon 단독 반입 허용
+// H4: 입장 자격 — 무기(MainWeapon/SubWeapon) 최소 1개. 빈 Loadout, Armor/Accessory 전용 Loadout은 거부하고
+//     MainWeapon 단독, SubWeapon 단독 Loadout은 허용한다. 실패 시 OwnedItems/Lock/OutLoadout/Broadcast 불변.
 // ---------------------------------------------------------------------------------------------
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDGHubEntryPartialLoadoutTest, "Dungeon.Inventory.HubEntry.EmptyAndSubWeaponOnlyLoadout", TestFlags)
-bool FDGHubEntryPartialLoadoutTest::RunTest(const FString& Parameters)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDGHubEntryWeaponRequirementTest, "Dungeon.Inventory.HubEntry.WeaponRequirement", TestFlags)
+bool FDGHubEntryWeaponRequirementTest::RunTest(const FString& Parameters)
 {
 	FHubFixture Fixture(*this);
 	if (!Fixture.Initialize())
@@ -104,36 +105,81 @@ bool FDGHubEntryPartialLoadoutTest::RunTest(const FString& Parameters)
 	}
 
 	const TStrongObjectPtr<UDGWeaponData> WeaponData = MakeWeapon();
+	const TStrongObjectPtr<UDGEquipmentData> ArmorData = MakeArmor();
+	const TStrongObjectPtr<UDGEquipmentData> AccessoryData = MakeAccessory();
 	const FDGItemInstanceId W1 = Fixture.AddInstanced(WeaponData.Get());
 	const FDGItemInstanceId W2 = Fixture.AddInstanced(WeaponData.Get());
+	const FDGItemInstanceId AR = Fixture.AddInstanced(ArmorData.Get());
+	const FDGItemInstanceId AC = Fixture.AddInstanced(AccessoryData.Get());
+
+	// 실패 시 호출자 배열이 그대로인지 sentinel로 확인한다.
+	FDGSessionLoadoutEntry Sentinel;
+	Sentinel.InstanceId = FDGItemInstanceId::NewInstanceId();
+
+	auto ExpectRejected = [&](const TCHAR* What)
+	{
+		const TArray<FDGOwnedItemEntry> Before = Fixture.Snapshot();
+		Fixture.ResetBroadcastCount();
+		TArray<FDGSessionLoadoutEntry> OutLoadout = { Sentinel };
+
+		TestFalse(FString::Printf(TEXT("%s: TryBeginDungeonEntry"), What), Fixture.Hub->TryBeginDungeonEntry(FGuid::NewGuid(), OutLoadout));
+		Fixture.TestUnchanged(What, Before);
+		for (const FDGItemInstanceId& Id : { W1, W2, AR, AC })
+		{
+			TestLock(*this, Fixture, What, Id, EDGItemLockState::Available, FGuid());
+		}
+		TestTrue(FString::Printf(TEXT("%s: OutLoadout untouched"), What), OutLoadout.Num() == 1 && OutLoadout[0].InstanceId == Sentinel.InstanceId);
+		TestEqual(FString::Printf(TEXT("%s: broadcast count"), What), Fixture.GetBroadcastCount(), 0);
+	};
+
+	ExpectWarning(*this, TEXT("TryBeginDungeonEntry: loadout has no weapon"), 2);
+
+	// (a) 선택된 장비 없음: 거부.
+	ExpectRejected(TEXT("(a) Empty loadout"));
+
+	// (b) Armor/Accessory만 선택: 거부. 두 슬롯의 선택 자체는 유지된다.
+	TestTrue(TEXT("(b) Setup Set(AR, Armor)"), Fixture.Hub->SetLoadoutEquipment(AR, EDGEquipmentSlot::Armor));
+	TestTrue(TEXT("(b) Setup Set(AC, Accessory)"), Fixture.Hub->SetLoadoutEquipment(AC, EDGEquipmentSlot::Accessory));
+	ExpectRejected(TEXT("(b) Armor/Accessory only"));
+	Fixture.TestSlot(TEXT("(b) AR selection kept"), AR, EDGEquipmentSlot::Armor);
+	Fixture.TestSlot(TEXT("(b) AC selection kept"), AC, EDGEquipmentSlot::Accessory);
+	TestTrue(TEXT("(b) Cleanup Clear(AR)"), Fixture.Hub->ClearLoadoutEquipment(AR));
+	TestTrue(TEXT("(b) Cleanup Clear(AC)"), Fixture.Hub->ClearLoadoutEquipment(AC));
+
+	// (c) MainWeapon만 선택: 성공, OutLoadout 1개, 선택된 W1만 Lock.
+	TestTrue(TEXT("(c) Setup Set(W1, MainWeapon)"), Fixture.Hub->SetLoadoutEquipment(W1, EDGEquipmentSlot::MainWeapon));
 	Fixture.ResetBroadcastCount();
 
-	// (a) 선택된 장비 없음: 성공, OutLoadout 0개, Lock/Broadcast 없음.
 	const FGuid S2 = FGuid::NewGuid();
-	TArray<FDGSessionLoadoutEntry> OutEmpty;
-	TestTrue(TEXT("(a) TryBeginDungeonEntry(S2)"), Fixture.Hub->TryBeginDungeonEntry(S2, OutEmpty));
-	TestEqual(TEXT("(a) OutLoadout count"), OutEmpty.Num(), 0);
-	TestLock(*this, Fixture, TEXT("(a) W1"), W1, EDGItemLockState::Available, FGuid());
-	TestLock(*this, Fixture, TEXT("(a) W2"), W2, EDGItemLockState::Available, FGuid());
-	TestTrue(TEXT("(a) ReleaseDungeonEntryLocks(S2)"), Fixture.Hub->ReleaseDungeonEntryLocks(S2));
-	TestEqual(TEXT("(a) broadcast count"), Fixture.GetBroadcastCount(), 0);
+	TArray<FDGSessionLoadoutEntry> OutMain;
+	TestTrue(TEXT("(c) TryBeginDungeonEntry(S2)"), Fixture.Hub->TryBeginDungeonEntry(S2, OutMain));
+	TestEqual(TEXT("(c) OutLoadout count"), OutMain.Num(), 1);
+	TestTrue(TEXT("(c) OutLoadout W1/MainWeapon"), OutLoadoutHas(OutMain, W1, EDGEquipmentSlot::MainWeapon));
+	TestLock(*this, Fixture, TEXT("(c) W1"), W1, EDGItemLockState::Locked, S2);
+	TestLock(*this, Fixture, TEXT("(c) W2"), W2, EDGItemLockState::Available, FGuid());
+	TestEqual(TEXT("(c) Begin broadcast count"), Fixture.GetBroadcastCount(), 1);
 
-	// (b) SubWeapon만 선택: 성공, OutLoadout 1개, 선택된 W2만 Lock.
-	TestTrue(TEXT("(b) Setup Set(W2, SubWeapon)"), Fixture.Hub->SetLoadoutEquipment(W2, EDGEquipmentSlot::SubWeapon));
+	TestTrue(TEXT("(c) ReleaseDungeonEntryLocks(S2)"), Fixture.Hub->ReleaseDungeonEntryLocks(S2));
+	TestLock(*this, Fixture, TEXT("(c) W1 after Release"), W1, EDGItemLockState::Available, FGuid());
+	// Hub Loadout 편집 중 무기 0개 상태는 허용된다.
+	TestTrue(TEXT("(c) Cleanup Clear(W1)"), Fixture.Hub->ClearLoadoutEquipment(W1));
+
+	// (d) SubWeapon만 선택: 성공, OutLoadout 1개, 선택된 W2만 Lock.
+	TestTrue(TEXT("(d) Setup Set(W2, SubWeapon)"), Fixture.Hub->SetLoadoutEquipment(W2, EDGEquipmentSlot::SubWeapon));
 	Fixture.ResetBroadcastCount();
 
 	const FGuid S3 = FGuid::NewGuid();
 	TArray<FDGSessionLoadoutEntry> OutSub;
-	TestTrue(TEXT("(b) TryBeginDungeonEntry(S3)"), Fixture.Hub->TryBeginDungeonEntry(S3, OutSub));
-	TestEqual(TEXT("(b) OutLoadout count"), OutSub.Num(), 1);
-	TestTrue(TEXT("(b) OutLoadout W2/SubWeapon"), OutLoadoutHas(OutSub, W2, EDGEquipmentSlot::SubWeapon));
-	TestLock(*this, Fixture, TEXT("(b) W1"), W1, EDGItemLockState::Available, FGuid());
-	TestLock(*this, Fixture, TEXT("(b) W2"), W2, EDGItemLockState::Locked, S3);
-	TestEqual(TEXT("(b) Begin broadcast count"), Fixture.GetBroadcastCount(), 1);
+	TestTrue(TEXT("(d) TryBeginDungeonEntry(S3)"), Fixture.Hub->TryBeginDungeonEntry(S3, OutSub));
+	TestEqual(TEXT("(d) OutLoadout count"), OutSub.Num(), 1);
+	TestTrue(TEXT("(d) OutLoadout W2/SubWeapon"), OutLoadoutHas(OutSub, W2, EDGEquipmentSlot::SubWeapon));
+	TestLock(*this, Fixture, TEXT("(d) W1"), W1, EDGItemLockState::Available, FGuid());
+	TestLock(*this, Fixture, TEXT("(d) W2"), W2, EDGItemLockState::Locked, S3);
+	TestEqual(TEXT("(d) Begin broadcast count"), Fixture.GetBroadcastCount(), 1);
 
-	TestTrue(TEXT("(b) ReleaseDungeonEntryLocks(S3)"), Fixture.Hub->ReleaseDungeonEntryLocks(S3));
-	TestLock(*this, Fixture, TEXT("(b) W2 after Release"), W2, EDGItemLockState::Available, FGuid());
-	TestEqual(TEXT("(b) total broadcast count"), Fixture.GetBroadcastCount(), 2);
+	TestTrue(TEXT("(d) ReleaseDungeonEntryLocks(S3)"), Fixture.Hub->ReleaseDungeonEntryLocks(S3));
+	TestLock(*this, Fixture, TEXT("(d) W2 after Release"), W2, EDGItemLockState::Available, FGuid());
+	TestEqual(TEXT("(d) total broadcast count"), Fixture.GetBroadcastCount(), 2);
 
 	return true;
 }
@@ -206,15 +252,18 @@ bool FDGHubEntryAllOrNothingTest::RunTest(const FString& Parameters)
 		return false;
 	}
 
-	// 추가 순서 W1, AR, AC — 실패 대상(AR)의 앞뒤에 정상 대상이 있도록 배치한다.
+	// 추가 순서 W1, AR, AC, W0 — 첫 실패 대상(AR)의 앞뒤에 정상 대상이 있도록 배치한다.
+	// W0는 입장 자격(무기 최소 1개)을 충족시켜 AR을 SX로 Lock하기 위한 Setup 전용 무기이며, 가장 뒤에 둔다.
 	const TStrongObjectPtr<UDGWeaponData> WeaponData = MakeWeapon();
 	const TStrongObjectPtr<UDGEquipmentData> ArmorData = MakeArmor();
 	const TStrongObjectPtr<UDGEquipmentData> AccessoryData = MakeAccessory();
 	const FDGItemInstanceId W1 = Fixture.AddInstanced(WeaponData.Get());
 	const FDGItemInstanceId AR = Fixture.AddInstanced(ArmorData.Get());
 	const FDGItemInstanceId AC = Fixture.AddInstanced(AccessoryData.Get());
+	const FDGItemInstanceId W0 = Fixture.AddInstanced(WeaponData.Get());
 
-	// AR만 선택해 다른 세션(SX)으로 먼저 Lock한 뒤, W1/AC를 추가 선택한다(Production API 경로만 사용).
+	// W0(SubWeapon)/AR을 선택해 다른 세션(SX)으로 먼저 Lock한 뒤, W1/AC를 추가 선택한다(Production API 경로만 사용).
+	TestTrue(TEXT("Setup Set(W0, SubWeapon)"), Fixture.Hub->SetLoadoutEquipment(W0, EDGEquipmentSlot::SubWeapon));
 	TestTrue(TEXT("Setup Set(AR, Armor)"), Fixture.Hub->SetLoadoutEquipment(AR, EDGEquipmentSlot::Armor));
 	const FGuid SX = FGuid::NewGuid();
 	TArray<FDGSessionLoadoutEntry> OutSetup;
@@ -236,6 +285,7 @@ bool FDGHubEntryAllOrNothingTest::RunTest(const FString& Parameters)
 	TestLock(*this, Fixture, TEXT("W1 not locked"), W1, EDGItemLockState::Available, FGuid());
 	TestLock(*this, Fixture, TEXT("AC not locked"), AC, EDGItemLockState::Available, FGuid());
 	TestLock(*this, Fixture, TEXT("AR keeps SX lock"), AR, EDGItemLockState::Locked, SX);
+	TestLock(*this, Fixture, TEXT("W0 keeps SX lock"), W0, EDGItemLockState::Locked, SX);
 	TestTrue(TEXT("OutLoadout untouched"), OutLoadout.Num() == 1 && OutLoadout[0].InstanceId == Sentinel.InstanceId);
 	TestEqual(TEXT("Broadcast count"), Fixture.GetBroadcastCount(), 0);
 
