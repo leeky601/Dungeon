@@ -8,6 +8,7 @@ class UDGAbilitySystemComponent;
 class UDGAttributeSet;
 class UDGSessionProgressComponent;
 class UDGSessionInventoryComponent;
+class UDGEquipmentComponent;
 
 UCLASS()
 class DUNGEON_API ADGPlayerState : public APlayerState, public IAbilitySystemInterface
@@ -23,6 +24,7 @@ public:
 	const UDGAttributeSet* GetAttributeSet() const { return AttributeSet; }
 	UDGSessionProgressComponent* GetSessionProgressComponent() const { return SessionProgressComponent; }
 	UDGSessionInventoryComponent* GetSessionInventoryComponent() const { return SessionInventoryComponent; }
+	UDGEquipmentComponent* GetEquipmentComponent() const { return EquipmentComponent; }
 
 private:
 	UPROPERTY(VisibleAnywhere, Category="GAS")
@@ -36,4 +38,8 @@ private:
 
 	UPROPERTY(VisibleAnywhere, Category="Session")
 	TObjectPtr<UDGSessionInventoryComponent> SessionInventoryComponent;
+
+	// 던전 Runtime Equipment. 장착 대상은 같은 PlayerState의 SessionInventoryComponent LoadoutItems다.
+	UPROPERTY(VisibleAnywhere, Category="Equipment")
+	TObjectPtr<UDGEquipmentComponent> EquipmentComponent;
 };

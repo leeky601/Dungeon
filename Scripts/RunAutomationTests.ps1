@@ -32,8 +32,8 @@ param(
     # UE 5.7 root folder (contains Engine\). Defaults to $env:UE_5_7_ROOT, then the Epic Games Launcher default path.
     [string]$EngineDir = $(if ($env:UE_5_7_ROOT) { $env:UE_5_7_ROOT } else { 'C:\Program Files\Epic Games\UE_5.7' }),
 
-    # Automation test filter (prefix match), e.g. Dungeon.Inventory or Dungeon.Inventory.Network
-    [string]$TestFilter = 'Dungeon.Inventory',
+    # Automation test filter (substring match; join several with '+'), e.g. Dungeon.Inventory or Dungeon.Equipment.Network
+    [string]$TestFilter = 'Dungeon.Inventory+Dungeon.Equipment',
 
     # Fail if fewer tests than this are discovered (guards against a module or test file silently dropping out).
     [ValidateRange(1, [int]::MaxValue)]
